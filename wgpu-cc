@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+"""Clang wrapper for Blood's Linux UI package and wgpu-native v29.
+
+Blood's native dependency scanner rejects headers outside the generated UI
+package root. Stage the two public headers there at compiler invocation time,
+but link against the stable prefix so the executable has a durable rpath.
+"""
+import glob
+import os
+import shutil
+import sys
+
+prefix = os.environ.get("WGPU_NATIVE_PREFIX", os.path.expanduser("~/.local/wgpu-native"))
+args = []
+roots = set()
+for arg in sys.argv[1:]:
+    # pkg/ui's Linux C sources use GNU C23 inline assembly. Blood's default
+    # flags disable it, which is incompatible with this Clang version.
+    if arg == "-fno-gnu-inline-asm":
+        continue
+    if arg == "-std=c23":
+        arg = "-std=gnu23"
+    args.append(arg)
+    for marker in ("/.blood/pkgs/", "/.cache/blood/pkgs/"):
+        if arg.startswith("/") and marker in arg and "/linux/" in arg:
+            roots.add(arg.split("/linux/", 1)[0])
+
+# Blood normally passes absolute package paths. The fallback also covers a
+# relative invocation from the repository root.
+if not roots:
+    for root in glob.glob(os.path.join(os.getcwd(), ".blood", "pkgs", "*")):
+        if os.path.isdir(os.path.join(root, "linux")):
+            roots.add(root)
+
+for root in roots:
+    destination = os.path.join(root, "webgpu")
+    os.makedirs(destination, exist_ok=True)
+    for name in ("webgpu.h", "wgpu.h"):
+        source = os.path.join(prefix, "include", "webgpu", name)
+        if os.path.exists(source):
+            shutil.copy2(source, os.path.join(destination, name))
+
+args = [
+    "-DUI_LINUX_HAS_WGPU=1",
+    "-L" + os.path.join(prefix, "lib"),
+    "-Wl,-rpath," + os.path.join(prefix, "lib"),
+] + args
+os.execvp("clang", ["clang"] + args)

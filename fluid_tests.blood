@@ -1,0 +1,64 @@
+namespace fluid_dynamics
+
+fn draw_for_test(s: Wallpaper, mut v: ui.View<Msg>) {
+    ui.App.draw(s, mut v)
+}
+
+test "particle fluid stays normalized and pointer ripples decay" {
+    let settings = Settings { detail: 12u64, fps: 30u64 }
+    let w = Wallpaper.new(settings, 320.0, 200.0)
+    assert w.particle_count() >= 12u64
+    w.pointer(0.5, 0.5)
+    assert w.pointer_strength == 1.0
+    step(mut w, 1.0 / 30.0)
+    assert w.pointer_strength < 1.0
+    for i in 0..w.particle_count() {
+        let p = w.particle(i)
+        assert p.x >= 0.0 && p.x < 1.0
+        assert p.y >= 0.0 && p.y < 1.0
+        assert std.f32.is_finite(p.vx) && std.f32.is_finite(p.vy)
+    }
+}
+
+test "frame timing is clamped" {
+    assert clamped_fps(0u64) == 1u64
+    assert clamped_fps(120u64) == 60u64
+    assert frame_ms(0u64) == 1000u64
+    assert frame_ms(30u64) == 33u64
+    assert frame_ms(120u64) == 16u64
+}
+
+test "wallpaper draws a headless frame" {
+    let w = Wallpaper.new(Settings { detail: 12u64 }, 320.0, 200.0)
+    let scene = ui.Scene.open<Msg>(64u64, 320.0, 200.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let kind = scene.step_with(w, mut sh, text, draw_for_test)
+    assert kind is ui.engine.FrameKind.Rebuild { cause: _ }
+}
+
+test "settings JSON uses defaults and overrides" {
+    let s = decode_settings(r#"{"fluid":"Lava","fps":24,"pointer_ripples":false}"#)?
+    assert s.fluid is .Lava
+    assert s.fps == 24u64
+    assert s.quality is .Ambient
+    assert s.pointer_ripples == false
+    let d = decode_settings("{}")?
+    assert d.fluid is .Water
+    assert d.fps == 30u64
+    assert d.pointer_ripples == true
+    let gases = decode_settings(r#"{"fluid":"Gases"}"#)?
+    assert gases.fluid is .Gas
+    assert std.json.encode(gases.fluid) == "\"Gases\""
+    let custom = decode_settings(r#"{"fluid":"Custom blend"}"#)?
+    assert custom.fluid is .Custom
+    assert std.json.encode(custom.fluid) == "\"Custom blend\""
+}
+
+test "monitor JSON ignores Hyprland extra fields" {
+    let monitors = decode_monitors(r#"[{"id":0,"name":"eDP-1","width":1366,"height":768,"scale":1,"disabled":false,"availableModes":[]}]"#)?
+    assert monitors.len() == 1u64
+    assert monitors[0u64].width == 1366u64
+    assert monitors[0u64].height == 768u64
+    assert monitors[0u64].scale == 1.0
+}

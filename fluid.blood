@@ -1,0 +1,152 @@
+namespace fluid_dynamics
+
+@derive(Copy, Eq, std.Json) pub enum FluidKind {
+    Water
+    Smoke
+    Oil
+    Lava
+    @std.Json(rename: "Gases")
+    Gas
+    Plasma
+    Subatomic
+    @std.Json(rename: "Custom blend")
+    Custom
+}
+
+@derive(Copy, Eq, std.Json) pub enum Quality {
+    Ambient
+    Balanced
+    Rich
+}
+
+@derive(Copy, std.Json) pub struct Settings {
+    pub fluid: FluidKind = .Water
+    pub quality: Quality = .Ambient
+    pub fps: u64 = 30
+    pub detail: u64 = 48
+    pub pointer_ripples: bool = true
+}
+
+@derive(Copy) pub struct Particle {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub size: f32
+    pub phase: f32
+    pub tint: f32
+}
+
+pub struct Wallpaper {
+    pub settings: Settings
+    pub particles: Vec<Particle>
+    pub time: f32
+    pub pointer_x: f32 = 0.5
+    pub pointer_y: f32 = 0.5
+    pub pointer_strength: f32 = 0.0
+}
+
+priv fn flow_speed(kind: FluidKind) -> f32 {
+    match kind {
+        .Water => 0.085
+        .Smoke => 0.045
+        .Oil => 0.025
+        .Lava => 0.035
+        .Gas => 0.12
+        .Plasma => 0.075
+        .Subatomic => 0.14
+        .Custom => 0.065
+    }
+}
+
+/// A smooth, time-varying velocity field. The two components are a curl-like
+/// pair, so nearby particles follow coherent streamlines rather than random noise.
+priv fn flow_at(x: f32, y: f32, t: f32, kind: FluidKind) -> (f32, f32) {
+    let speed = flow_speed(kind)
+    let a = x * 5.0 + t * 0.17
+    let b = y * 4.0 - t * 0.13
+    let vx = std.f32.cos(b + std.f32.sin(a) * 0.8) * speed
+    let vy = 0.0 - std.f32.sin(a + std.f32.cos(b) * 0.8) * speed
+    (vx, vy)
+}
+
+pub fn Wallpaper.new(settings: Settings, width: f32, height: f32) -> Wallpaper {
+    let quality_scale = match settings.quality {
+        .Ambient => 0.65
+        .Balanced => 1.0
+        .Rich => 1.5
+    }
+    // Detail is a density control, not just a particle count: at the default
+    // setting Ambient has a calm but visible population of streamlines.
+    let detail = if settings.detail > 256u64 { 256u64 } else { settings.detail }
+    let requested = (detail.to_f32() * 8.0 * quality_scale).to_u64()
+    let count = if requested < 24u64 { 24u64 } else if requested > 1200u64 { 1200u64 } else { requested }
+    let rng = std.rand.seeded(0x51f15eedu64)
+    let particles: Vec<Particle> = []
+    for _i in 0..count {
+        particles.push(Particle {
+            x: rng.range_f32(0.0, 1.0)
+            y: rng.range_f32(0.0, 1.0)
+            vx: 0.0
+            vy: 0.0
+            size: rng.range_f32(0.012, 0.055)
+            phase: rng.range_f32(0.0, std.f32.TAU)
+            tint: rng.range_f32(0.0, 1.0)
+        })
+    }
+    // Start with a visible velocity so even the first preview frame has
+    // direction-aware trails instead of a field of unaligned squares.
+    for p in mut particles {
+        let f = flow_at(p.x, p.y, 0.0, settings.fluid)
+        p.vx = f.0
+        p.vy = f.1
+    }
+    Wallpaper { settings, particles, time: 0.0 }
+}
+
+pub fn Wallpaper.pointer(mut s: Wallpaper, x: f32, y: f32) {
+    s.pointer_x = std.f32.clamp(x, 0.0, 1.0)
+    s.pointer_y = std.f32.clamp(y, 0.0, 1.0)
+    s.pointer_strength = 1.0
+}
+
+/// Advance the particle fluid by a bounded time step. Positions are normalized
+/// so the same simulation can be presented at any monitor resolution.
+pub fn step(mut s: Wallpaper, dt: f32) {
+    let dt = std.f32.clamp(dt, 0.001, 0.05)
+    s.time = s.time + dt
+    let kind = s.settings.fluid
+    let ripples = s.settings.pointer_ripples
+    let px = s.pointer_x
+    let py = s.pointer_y
+    let strength = s.pointer_strength
+    let t = s.time
+    for p in mut s.particles {
+        let f = flow_at(p.x, p.y, t, kind)
+        let damping = if kind is .Oil { 0.90 } else { 0.94 }
+        p.vx = p.vx * damping + f.0 * dt * 2.0
+        p.vy = p.vy * damping + f.1 * dt * 2.0
+        if ripples && strength > 0.001 {
+            let dx = p.x - px
+            let dy = p.y - py
+            let dist = std.f32.sqrt(dx * dx + dy * dy)
+            let falloff = std.f32.clamp(1.0 - dist / 0.22, 0.0, 1.0) * strength
+            let inv = 1.0 / (dist + 0.015)
+            p.vx = p.vx + dx * inv * falloff * dt * 1.8
+            p.vy = p.vy + dy * inv * falloff * dt * 1.8
+        }
+        p.x = p.x + p.vx * dt
+        p.y = p.y + p.vy * dt
+        // fract also handles a large pointer impulse without leaving a
+        // particle outside the normalized simulation domain.
+        p.x = std.f32.fract(p.x)
+        p.y = std.f32.fract(p.y)
+        if p.x < 0.0 { p.x = p.x + 1.0 }
+        if p.y < 0.0 { p.y = p.y + 1.0 }
+    }
+    s.pointer_strength = strength * 0.92
+}
+
+pub fn Wallpaper.particle_count(s: Wallpaper) -> u64 { s.particles.len() }
+
+pub fn Wallpaper.particle(s: Wallpaper, i: u64) -> Particle { s.particles[i] }

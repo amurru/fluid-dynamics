@@ -1,0 +1,174 @@
+namespace fluid_dynamics
+
+pub fn greet() -> str {
+    "hello from fluid_dynamics\n"
+}
+
+fn discover_monitors() -> Vec<MonitorInfo> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let cmd = std.sys.command("hyprctl")
+    cmd.args.push("monitors".clone())
+    cmd.args.push("-j".clone())
+    let out = std.sys.Process.run(cmd)?
+    decode_monitors(out.stdout)?
+}
+
+fn spawn_output(program: str, index: u64) -> () needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args.push("--output".clone())
+    cmd.args.push(std.text.show(index))
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+        detached: true
+    })?
+    let result = child.detach()
+    match move result {
+        .Ok(pid) => { let _pid = pid }
+        .Err(e) => {
+            let std.sys.IoDetachError { child: c, error: err } = move e
+            std.sys.IoChild.abort(move c)
+            fail err
+        }
+    }
+}
+
+fn launch_all() -> u8 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let monitors = discover_monitors()?
+    let program = std.sys.Process.self_path()?
+    let launched = false
+    for i in 0..monitors.len() {
+        if !monitors[i].disabled {
+            spawn_output(program, i)?
+            launched = true
+        }
+    }
+    // An empty monitor response is unusual; retain a useful fallback, but do
+    // not start output 0 when real monitors were explicitly disabled.
+    if !launched && monitors.len() == 0u64 { spawn_output(program, 0u64)? }
+    0u8
+}
+
+fn draw_headless(s: Wallpaper, mut v: ui.View<Msg>) {
+    ui.App.draw(s, mut v)
+}
+
+fn run_headless(settings: Settings) -> u8 {
+    let app = Wallpaper.new(settings, 1280.0, 720.0)
+    let scene = ui.Scene.open<Msg>(64u64, 1280.0, 720.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(app, mut sh, text, draw_headless)
+    0u8
+}
+
+fn run_preview(settings: Settings, path: str) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(320.0, 200.0, "Fluid Dynamics Preview", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.open<Msg>(64u64, 320.0, 200.0)
+    let app = Wallpaper.new(settings, 320.0, 200.0)
+    // Show a developed flow field in the PNG rather than the initial frame.
+    for _i in 0..24u64 {
+        step(mut app, 1.0 / 30.0)
+    }
+    ui.dispatch(mut scene, mut app, .Tick)
+    let _ = sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+    sh.run_app(mut scene, mut app, 0u64)
+    if !sh.screenshot(path) { return 3u8 }
+    0u8
+}
+
+fn run_settings(settings: Settings) -> u8 needs { std.sys.Env, std.sys.Fs, ui.WindowHost } fails { std.sys.IoError } {
+    let path = default_config_path()
+    let sh = ui.Window.open(960.0, 720.0, "Fluid Dynamics Settings", .Dark, .Standard { min_w_pt: 960.0, min_h_pt: 720.0 })
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.open<SettingsMsg>(8192u64, 960.0, 720.0)
+    let app = SettingsWindow.new(settings)
+    ui.dispatch(mut scene, mut app, .Tick)
+    sh.run_app(mut scene, mut app, 16u64)
+    if app.save_requested {
+        save_settings(path, app.settings)?
+    }
+    0u8
+}
+
+fn run_settings_preview(settings: Settings, path: str) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(960.0, 720.0, "Fluid Dynamics Settings Preview", .Dark, .Headless { scale: .Scale1x })
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.open<SettingsMsg>(8192u64, 960.0, 720.0)
+    let app = SettingsWindow.new(settings)
+    for _i in 0..24u64 {
+        step(mut app.preview, 1.0 / 30.0)
+    }
+    ui.dispatch(mut scene, mut app, .Tick)
+    let _ = sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+    sh.run_app(mut scene, mut app, 0u64)
+    if !sh.screenshot(path) { return 3u8 }
+    0u8
+}
+
+fn run_output(index: u64, settings: Settings) -> u8 needs { ui.WindowHost, ui.WaylandHost } {
+    let options = ui.WaylandOptions {
+        layer: .Some(.Background)
+        top: .Some(0)
+        right: .Some(0)
+        bottom: .Some(0)
+        left: .Some(0)
+        exclusive_zone: -1
+        keyboard: .None
+        output: .Some(index.to_u32())
+    }
+    let sh = ui.Window.open_layer(1280.0, 720.0, "Fluid Dynamics", .Dark, .OverlayHud { ignores_mouse: false }, options)
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.open<Msg>(64u64, 1280.0, 720.0)
+    let app = Wallpaper.new(settings, 1280.0, 720.0)
+    ui.dispatch(mut scene, mut app, .Tick)
+    sh.run_app(mut scene, mut app, frame_ms(settings.fps))
+    0u8
+}
+
+fn run_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.WaylandHost } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let args = std.os.args()
+    if args.len() > 0u64 && (args[0u64] == "--settings" || args[0u64] == "--configure") {
+        let settings = load_settings_or_default(default_config_path())?
+        return run_settings(settings)?
+    }
+    if args.len() > 0u64 && args[0u64] == "--headless" {
+        let settings = load_settings_or_default(default_config_path())?
+        return run_headless(settings)
+    }
+    if args.len() > 1u64 && args[0u64] == "--output" {
+        let index = std.num.parse_u64(args[1u64]) ?? 0u64
+        let settings = load_settings_or_default(default_config_path())?
+        return run_output(index, settings)
+    }
+    if args.len() > 1u64 && args[0u64] == "--preview" {
+        let settings = load_settings_or_default(default_config_path())?
+        return run_preview(settings, args[1u64])
+    }
+    if args.len() > 1u64 && args[0u64] == "--settings-preview" {
+        let settings = load_settings_or_default(default_config_path())?
+        return run_settings_preview(settings, args[1u64])
+    }
+    launch_all()?
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+            provide { ui.WaylandHost } {
+                run_main()?
+            }
+        }
+    }
+}
+
+test "greets" {
+    assert greet() == "hello from fluid_dynamics\n"
+}

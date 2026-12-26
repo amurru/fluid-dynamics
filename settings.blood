@@ -1,0 +1,312 @@
+namespace fluid_dynamics
+
+priv const PREVIEW_WIDTH: f32 = 360.0
+priv const PREVIEW_HEIGHT: f32 = 260.0
+
+@derive(Copy) pub enum SettingsMsg {
+    Tick
+    FluidMenu
+    FluidPick(u64)
+    QualityPick(u64)
+    Fps(f32)
+    Detail(f32)
+    Ripples
+    ResetDefaults
+    Save
+    Cancel
+}
+
+pub struct SettingsWindow {
+    pub settings: Settings
+    pub preview: Wallpaper
+    pub fluid_open: bool = false
+    pub save_requested: bool = false
+    pub cancel_requested: bool = false
+}
+
+fn normalized_settings(settings: Settings) -> Settings {
+    let detail = if settings.detail > 256u64 { 256u64 } else { settings.detail }
+    Settings {
+        fluid: settings.fluid
+        quality: settings.quality
+        fps: clamped_fps(settings.fps)
+        detail
+        pointer_ripples: settings.pointer_ripples
+    }
+}
+
+pub fn SettingsWindow.new(settings: Settings) -> SettingsWindow {
+    let normalized = normalized_settings(settings)
+    let preview = Wallpaper.new(normalized, PREVIEW_WIDTH, PREVIEW_HEIGHT)
+    SettingsWindow { settings: normalized, preview }
+}
+
+fn SettingsWindow.sync_preview(mut s: SettingsWindow) {
+    s.preview.settings = s.settings
+}
+
+fn SettingsWindow.rebuild_preview(mut s: SettingsWindow) {
+    s.preview = Wallpaper.new(s.settings, PREVIEW_WIDTH, PREVIEW_HEIGHT)
+}
+
+pub fn fluid_name(kind: FluidKind) -> str {
+    match kind {
+        .Water => "Water"
+        .Smoke => "Smoke"
+        .Oil => "Oil"
+        .Lava => "Lava"
+        .Gas => "Gases"
+        .Plasma => "Plasma"
+        .Subatomic => "Subatomic"
+        .Custom => "Custom blend"
+    }
+}
+
+pub fn fluid_index(kind: FluidKind) -> u64 {
+    match kind {
+        .Water => 0u64
+        .Smoke => 1u64
+        .Oil => 2u64
+        .Lava => 3u64
+        .Gas => 4u64
+        .Plasma => 5u64
+        .Subatomic => 6u64
+        .Custom => 7u64
+    }
+}
+
+pub fn fluid_from_index(index: u64) -> FluidKind {
+    match index {
+        0u64 => .Water
+        1u64 => .Smoke
+        2u64 => .Oil
+        3u64 => .Lava
+        4u64 => .Gas
+        5u64 => .Plasma
+        6u64 => .Subatomic
+        _ => .Custom
+    }
+}
+
+pub fn quality_index(quality: Quality) -> u64 {
+    match quality {
+        .Ambient => 0u64
+        .Balanced => 1u64
+        .Rich => 2u64
+    }
+}
+
+pub fn quality_from_index(index: u64) -> Quality {
+    match index {
+        0u64 => .Ambient
+        1u64 => .Balanced
+        _ => .Rich
+    }
+}
+
+fn draw_settings(s: SettingsWindow, mut v: ui.View<SettingsMsg>) {
+    let text_color = ui.Color.from_rgb(0xf4f4f5, 1.0)
+    let muted_color = ui.Color.from_rgb(0xa1a1aa, 1.0)
+    let accent_color = ui.Color.from_rgb(0xdc2626, 1.0)
+    let border_color = ui.Color.from_rgb(0x27272a, 1.0)
+    let root_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x111113, 1.0)) })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x18181b, 1.0))
+        radius: 12.0
+        corners: .Rounded
+        border_w: 1.0
+        border: .Some(border_color)
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD)
+        color: .Some(text_color)
+    })
+    let subtitle_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        color: .Some(muted_color)
+    })
+    let label_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(text_color)
+    })
+    let muted_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(muted_color)
+    })
+    let value_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(accent_color)
+    })
+
+    v.col("settings_root", ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: 18.0
+        pad: ui.Insets.all(24.0)
+        style: root_st
+    }, |mut v| {
+        v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+            v.col("title_block", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                v.text("title", "Fluid Dynamics", title_st)
+                v.text("subtitle", "Wallpaper settings", subtitle_st)
+            })
+            v.text("header_tag", "NATIVE SETTINGS", muted_st)
+        })
+
+        v.row("content", ui.Box { w: .Fill, h: .Fill, gap: 20.0 }, |mut v| {
+            v.scroll("controls_scroll", ui.Box { w: .Fixed { pt: 520.0 }, h: .Fill }, |mut v| {
+                v.col("controls", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    gap: 14.0
+                    pad: ui.Insets.all(18.0)
+                    style: panel_st
+                }, |mut v| {
+                    ui.kit.section_heading(mut v, "appearance_heading", "APPEARANCE", .Dark)
+                    v.text("fluid_label", "Fluid", label_st)
+                    ui.kit.select(
+                        mut v,
+                        "fluid_select",
+                        "Choose fluid",
+                        ["Water", "Smoke", "Oil", "Lava", "Gases", "Plasma", "Subatomic", "Custom blend"],
+                        .Some(fluid_index(s.settings.fluid)),
+                        s.fluid_open,
+                        .Dark,
+                        .FluidMenu,
+                        |index| .FluidPick(index)
+                    )
+                    v.text("quality_label", "Quality", label_st)
+                    ui.kit.segments(
+                        mut v,
+                        "quality_segments",
+                        ["Ambient", "Balanced", "Rich"],
+                        quality_index(s.settings.quality),
+                        440.0,
+                        .Dark,
+                        |index| .QualityPick(index)
+                    )
+
+                    ui.kit.section_heading(mut v, "performance_heading", "PERFORMANCE", .Dark)
+                    v.row("fps_header", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                        v.text("fps_label", "Frame rate", label_st)
+                        v.spacer("fps_spacer", .Fill, .Fill)
+                        v.text("fps_value", "${s.settings.fps} fps", value_st)
+                    })
+                    ui.kit.slider(
+                        mut v,
+                        "fps_slider",
+                        "Frame rate",
+                        s.settings.fps.to_f32(),
+                        ui.kit.SliderSpec { min: 1.0, max: 60.0, step: 1.0, width: 440.0 },
+                        .Dark,
+                        |value| .Fps(value)
+                    )
+                    v.row("detail_header", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                        v.text("detail_label", "Simulation detail", label_st)
+                        v.spacer("detail_spacer", .Fill, .Fill)
+                        v.text("detail_value", "${s.settings.detail}", value_st)
+                    })
+                    ui.kit.slider(
+                        mut v,
+                        "detail_slider",
+                        "Simulation detail",
+                        s.settings.detail.to_f32(),
+                        ui.kit.SliderSpec { min: 0.0, max: 256.0, step: 1.0, width: 440.0 },
+                        .Dark,
+                        |value| .Detail(value)
+                    )
+
+                    ui.kit.section_heading(mut v, "interaction_heading", "INTERACTION", .Dark)
+                    ui.kit.switch(mut v, "ripples_switch", "Pointer ripples", s.settings.pointer_ripples, .Ripples, .Dark)
+                    v.text("ripple_hint", "Pointer movement creates a gentle ripple.", muted_st)
+                })
+            })
+
+            v.col("preview_column", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+                v.row("preview_header", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                    v.text("preview_title", "Live preview", label_st)
+                    v.spacer("preview_spacer", .Fill, .Fill)
+                    v.text("preview_fluid", fluid_name(s.settings.fluid), muted_st)
+                })
+                let preview_st = v.style(ui.Style {
+                    bg: .Some(fluid_background(s.settings.fluid))
+                    radius: 12.0
+                    corners: .Rounded
+                    border_w: 1.0
+                    border: .Some(border_color)
+                    clip_children: true
+                })
+                v.stack("preview", ui.Box {
+                    w: .Fixed { pt: PREVIEW_WIDTH }
+                    h: .Fixed { pt: PREVIEW_HEIGHT }
+                    style: preview_st
+                }, |mut v| {
+                    let triangles = fluid_triangles(s.preview, ui.Size { w: PREVIEW_WIDTH, h: PREVIEW_HEIGHT })
+                    v.tris(triangles.view_of())
+                })
+                v.text("preview_note", "Animated preview of the current draft.", muted_st)
+                v.text("save_note", "Save writes JSON and closes this window.", muted_st)
+            })
+        })
+
+        v.row("footer", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+            v.text("restart_note", "Restart wallpaper after saving to apply changes.", muted_st)
+            v.spacer("footer_spacer", .Fill, .Fill)
+            ui.kit.button(mut v, "reset_button", "Reset defaults", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ResetDefaults)
+            ui.kit.button(mut v, "cancel_button", "Cancel", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Cancel)
+            ui.kit.button(mut v, "save_button", "Save & close", ui.kit.ButtonStyle { kind: .Primary, size: .Md }, .Dark, .Save)
+        })
+    })
+}
+
+impl ui.App<SettingsMsg> for SettingsWindow {
+    fn draw(s: SettingsWindow, mut v: ui.View<SettingsMsg>) {
+        draw_settings(s, mut v)
+    }
+
+    fn on(mut s: SettingsWindow, msg: SettingsMsg, mut cmds: ui.Cmds<SettingsMsg>) {
+        match msg {
+            .Tick => {
+                let fps = clamped_fps(s.settings.fps)
+                step(mut s.preview, 1.0 / fps.to_f32())
+                cmds.after(std.time.millis(frame_ms(fps).to_i64()), .Tick)
+            }
+            .FluidMenu => s.fluid_open = !s.fluid_open
+            .FluidPick(index) => {
+                s.settings.fluid = fluid_from_index(index)
+                s.fluid_open = false
+                s.rebuild_preview()
+            }
+            .QualityPick(index) => {
+                s.settings.quality = quality_from_index(index)
+                s.rebuild_preview()
+            }
+            .Fps(value) => {
+                let fps = std.f32.clamp(value, 1.0, 60.0).to_u64()
+                s.settings.fps = clamped_fps(fps)
+                s.sync_preview()
+            }
+            .Detail(value) => {
+                s.settings.detail = std.f32.clamp(value, 0.0, 256.0).to_u64()
+                s.rebuild_preview()
+            }
+            .Ripples => {
+                s.settings.pointer_ripples = !s.settings.pointer_ripples
+                s.sync_preview()
+            }
+            .ResetDefaults => {
+                s.settings = Settings {}
+                s.fluid_open = false
+                s.rebuild_preview()
+            }
+            .Save => {
+                s.save_requested = true
+                cmds.quit()
+            }
+            .Cancel => {
+                s.cancel_requested = true
+                cmds.quit()
+            }
+        }
+    }
+}

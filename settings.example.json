@@ -1,0 +1,7 @@
+{
+  "fluid": "Water",
+  "quality": "Ambient",
+  "fps": 30,
+  "detail": 48,
+  "pointer_ripples": true
+}

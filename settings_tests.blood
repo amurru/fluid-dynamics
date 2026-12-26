@@ -1,0 +1,69 @@
+namespace fluid_dynamics
+
+fn draw_settings_for_test(s: SettingsWindow, mut v: ui.View<SettingsMsg>) {
+    draw_settings(s, mut v)
+}
+
+test "settings draft edits require an explicit save" {
+    let app = SettingsWindow.new(Settings {})
+    let cmds = ui.Cmds.new<SettingsMsg>()
+    ui.App.on(mut app, SettingsMsg.FluidPick(3u64), mut cmds)
+    assert app.settings.fluid is .Lava
+    assert !app.save_requested
+    ui.App.on(mut app, SettingsMsg.QualityPick(2u64), mut cmds)
+    assert app.settings.quality is .Rich
+    ui.App.on(mut app, SettingsMsg.Fps(24.0), mut cmds)
+    assert app.settings.fps == 24u64
+    ui.App.on(mut app, SettingsMsg.Detail(96.0), mut cmds)
+    assert app.settings.detail == 96u64
+    ui.App.on(mut app, SettingsMsg.Ripples, mut cmds)
+    assert app.settings.pointer_ripples == false
+    ui.App.on(mut app, SettingsMsg.Save, mut cmds)
+    assert app.save_requested
+}
+
+test "settings GUI normalizes numeric drafts" {
+    let app = SettingsWindow.new(Settings { fps: 0u64, detail: 999u64 })
+    assert app.settings.fps == 1u64
+    assert app.settings.detail == 256u64
+}
+
+test "cancel does not request a save" {
+    let app = SettingsWindow.new(Settings {})
+    let cmds = ui.Cmds.new<SettingsMsg>()
+    ui.App.on(mut app, SettingsMsg.FluidPick(5u64), mut cmds)
+    ui.App.on(mut app, SettingsMsg.Cancel, mut cmds)
+    assert app.cancel_requested
+    assert !app.save_requested
+}
+
+test "settings save round trip preserves JSON values" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("fluid_settings")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path = td.join("nested/settings.json")?
+        let expected = Settings {
+            fluid: .Lava
+            quality: .Rich
+            fps: 24u64
+            detail: 96u64
+            pointer_ripples: false
+        }
+        save_settings(path, expected)?
+        let actual = load_settings(path)?
+        assert actual.fluid is .Lava
+        assert actual.quality is .Rich
+        assert actual.fps == 24u64
+        assert actual.detail == 96u64
+        assert actual.pointer_ripples == false
+    }
+}
+
+test "settings GUI draws a headless frame" {
+    let app = SettingsWindow.new(Settings { detail: 12u64 })
+    let scene = ui.Scene.open<SettingsMsg>(8192u64, 960.0, 720.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let kind = scene.step_with(app, mut sh, text, draw_settings_for_test)
+    assert kind is ui.engine.FrameKind.Rebuild { cause: _ }
+}

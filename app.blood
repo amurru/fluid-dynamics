@@ -1,0 +1,164 @@
+namespace fluid_dynamics
+
+@derive(Copy) pub enum Msg {
+    Tick
+    Pointer { x: f32, y: f32 }
+    Quit
+}
+
+pub fn clamped_fps(fps: u64) -> u64 {
+    if fps < 1u64 { 1u64 } else if fps > 60u64 { 60u64 } else { fps }
+}
+
+pub fn frame_ms(fps: u64) -> u64 {
+    1000u64 / clamped_fps(fps)
+}
+
+priv fn background_color(kind: FluidKind) -> ui.Color {
+    match kind {
+        .Water => ui.Color.from_rgb(0x06111f, 1.0)
+        .Smoke => ui.Color.from_rgb(0x111018, 1.0)
+        .Oil => ui.Color.from_rgb(0x171008, 1.0)
+        .Lava => ui.Color.from_rgb(0x1b0807, 1.0)
+        .Gas => ui.Color.from_rgb(0x07171a, 1.0)
+        .Plasma => ui.Color.from_rgb(0x120818, 1.0)
+        .Subatomic => ui.Color.from_rgb(0x080b1c, 1.0)
+        .Custom => ui.Color.from_rgb(0x0b1020, 1.0)
+    }
+}
+
+priv fn particle_color(kind: FluidKind, tint: f32, phase: f32) -> ui.Color {
+    let t = std.f32.clamp(tint + std.f32.sin(phase) * 0.12, 0.0, 1.0)
+    match kind {
+        .Water => ui.Color.mix_srgb(ui.Color.srgb(20, 82, 160, 0.72), ui.Color.srgb(74, 218, 255, 0.72), t)
+        .Smoke => ui.Color.mix_srgb(ui.Color.srgb(74, 68, 92, 0.48), ui.Color.srgb(190, 180, 210, 0.48), t)
+        .Oil => ui.Color.mix_srgb(ui.Color.srgb(104, 55, 18, 0.62), ui.Color.srgb(224, 158, 54, 0.62), t)
+        .Lava => ui.Color.mix_srgb(ui.Color.srgb(150, 24, 18, 0.72), ui.Color.srgb(255, 174, 48, 0.72), t)
+        .Gas => ui.Color.mix_srgb(ui.Color.srgb(22, 116, 112, 0.42), ui.Color.srgb(116, 238, 196, 0.42), t)
+        .Plasma => ui.Color.mix_srgb(ui.Color.srgb(116, 32, 180, 0.62), ui.Color.srgb(244, 90, 255, 0.62), t)
+        .Subatomic => ui.Color.mix_srgb(ui.Color.srgb(40, 100, 220, 0.58), ui.Color.srgb(180, 230, 255, 0.58), t)
+        .Custom => ui.Color.mix_srgb(ui.Color.srgb(40, 120, 190, 0.58), ui.Color.srgb(210, 100, 230, 0.58), t)
+    }
+}
+
+priv fn trail_scale(kind: FluidKind) -> f32 {
+    match kind {
+        .Water => 0.65
+        .Smoke => 0.90
+        .Oil => 0.45
+        .Lava => 0.55
+        .Gas => 0.80
+        .Plasma => 0.75
+        .Subatomic => 0.60
+        .Custom => 0.70
+    }
+}
+
+/// Draw a tapered, direction-aligned quad. Two triangles keep the trail
+/// inexpensive while avoiding the axis-aligned square look of point sprites.
+priv fn push_streak(
+    mut out: Vec<ui.engine.TriInst>,
+    x0: f32, y0: f32, x1: f32, y1: f32,
+    w0: f32, w1: f32, ink: ui.Color, alpha0: f32, alpha1: f32
+) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len > 0.001 {
+        let ux = dx / len
+        let uy = dy / len
+        let nx = -uy
+        let ny = ux
+        let ax = x0 + nx * w0
+        let ay = y0 + ny * w0
+        let bx = x0 - nx * w0
+        let by = y0 - ny * w0
+        let cx = x1 - nx * w1
+        let cy = y1 - ny * w1
+        let dx2 = x1 + nx * w1
+        let dy2 = y1 + ny * w1
+        let near_ink = ink.scale_alpha(alpha0)
+        let far_ink = ink.scale_alpha(alpha1)
+        out.push(ui.engine.tri_inst(ax, ay, bx, by, cx, cy, near_ink, near_ink, far_ink, 1.0, ui.engine.NO_CLIP, 0u32))
+        out.push(ui.engine.tri_inst(ax, ay, cx, cy, dx2, dy2, near_ink, far_ink, far_ink, 1.0, ui.engine.NO_CLIP, 0u32))
+    }
+}
+
+priv fn push_particle_triangles(mut out: Vec<ui.engine.TriInst>, p: Particle, vp: ui.Size, kind: FluidKind, time: f32) {
+    let short_side = std.f32.min(vp.w, vp.h)
+    let pulse = 1.0 + std.f32.sin(p.phase + time * 0.7) * 0.12
+    let x = p.x * vp.w
+    let y = p.y * vp.h
+    let vx = p.vx * vp.w
+    let vy = p.vy * vp.h
+    let speed = std.f32.sqrt(vx * vx + vy * vy)
+    let ux = if speed > 0.001 { vx / speed } else { std.f32.cos(p.phase) }
+    let uy = if speed > 0.001 { vy / speed } else { std.f32.sin(p.phase) }
+    let trail = std.f32.clamp(speed * trail_scale(kind), 5.0, 90.0)
+    let width = std.f32.clamp(p.size * short_side * 0.10, 0.45, 4.0) * pulse
+    let ink = particle_color(kind, p.tint, p.phase + time * 0.15)
+
+    // Each particle leaves a short, fading polyline. Segments that would cross
+    // a wrapped edge are omitted rather than drawing a line across the screen.
+    for j in 0..5u64 {
+        let a = j.to_f32() / 5.0
+        let b = (j + 1u64).to_f32() / 5.0
+        let x0 = x - ux * trail * a
+        let y0 = y - uy * trail * a
+        let x1 = x - ux * trail * b
+        let y1 = y - uy * trail * b
+        if x0 >= 0.0 && x0 <= vp.w && y0 >= 0.0 && y0 <= vp.h && x1 >= 0.0 && x1 <= vp.w && y1 >= 0.0 && y1 <= vp.h {
+            push_streak(mut out, x0, y0, x1, y1, width * (1.0 - a * 0.72), width * (1.0 - b * 0.72), ink, 0.24 * (1.0 - a), 0.24 * (1.0 - b))
+        }
+    }
+
+    // A small oriented diamond gives the head a soft, fluid-like tip.
+    let hx = ux * width * 1.4
+    let hy = uy * width * 1.4
+    let nx = -uy * width * 0.8
+    let ny = ux * width * 0.8
+    out.push(ui.engine.tri_solid(x + hx, y + hy, x + nx, y + ny, x - hx, y - hy, ink, 0.58, ui.engine.NO_CLIP, 0u32))
+    out.push(ui.engine.tri_solid(x + hx, y + hy, x - hx, y - hy, x - nx, y - ny, ink, 0.58, ui.engine.NO_CLIP, 0u32))
+}
+
+pub fn fluid_background(kind: FluidKind) -> ui.Color {
+    background_color(kind)
+}
+
+pub fn fluid_triangles(s: Wallpaper, vp: ui.Size) -> Vec<ui.engine.TriInst> {
+    let triangles: Vec<ui.engine.TriInst> = []
+    for p in s.particles {
+        push_particle_triangles(mut triangles, p, vp, s.settings.fluid, s.time)
+    }
+    triangles
+}
+
+impl ui.App<Msg> for Wallpaper {
+    fn draw(s: Wallpaper, mut v: ui.View<Msg>) {
+        let vp = v.vp()
+        let root_style = v.style(ui.Style { bg: .Some(background_color(s.settings.fluid)) })
+        v.stack("wallpaper", ui.Box { w: .Fill, h: .Fill, style: root_style }, |mut v| {
+            let triangles = fluid_triangles(s, vp)
+            v.tris(triangles.view_of())
+        })
+        v.on_input(|move e| {
+            if e.kind is .Move && e.rect.w > 0.0 && e.rect.h > 0.0 {
+                .Send(.Pointer { x: e.x / e.rect.w, y: e.y / e.rect.h })
+            } else {
+                .Pass
+            }
+        })
+    }
+
+    fn on(mut s: Wallpaper, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tick => {
+                let fps = clamped_fps(s.settings.fps)
+                step(mut s, 1.0 / fps.to_f32())
+                cmds.after(std.time.millis(frame_ms(fps).to_i64()), .Tick)
+            }
+            .Pointer { x, y } => s.pointer(x, y)
+            .Quit => cmds.quit()
+        }
+    }
+}

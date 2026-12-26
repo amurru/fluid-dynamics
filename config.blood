@@ -1,0 +1,41 @@
+namespace fluid_dynamics
+
+@derive(std.Json) pub struct MonitorInfo {
+    pub width: u64
+    pub height: u64
+    pub scale: f64 = 1.0
+    pub disabled: bool = false
+}
+
+pub fn decode_settings(text: str) -> Settings fails { std.json.Bad } {
+    std.json.decode<Settings>(text)?
+}
+
+pub fn decode_monitors(text: str) -> Vec<MonitorInfo> fails { std.json.Bad } {
+    std.json.decode<Vec<MonitorInfo>>(text)?
+}
+
+pub fn default_config_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let base = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    std.path.join(base, "fluid-dynamics/settings.json")
+}
+
+pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text = std.sys.Fs.read_text(path)?
+    std.json.decode<Settings>(text)?
+}
+
+pub fn load_settings_or_default(path: str) -> Settings needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let exists = std.sys.Fs.exists(path)?
+    if exists { load_settings(path)? } else { Settings {} }
+}
+
+pub fn save_settings(path: str, settings: Settings) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? ""
+    if parent.len() > 0u64 {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let text = std.json.encode_pretty(settings)
+    std.sys.write_text(path, text)?
+}
